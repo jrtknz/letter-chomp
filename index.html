@@ -621,41 +621,41 @@ function tts(text){
 }
 /* recorded voice clips (CLIPS holds them as mp3, CLIP_MS their lengths) */
 const HAVE=typeof CLIPS!=='undefined'?CLIPS:{}, MS=typeof CLIP_MS!=='undefined'?CLIP_MS:{};
-const bufs=new Map(); let curSrc=null, sayTok=0, speakEnd=0, voiceGain=null;
-function loadClip(id){
-  if(!ac||!HAVE[id]) return Promise.resolve(null);
-  if(bufs.has(id)) return bufs.get(id);
-  const pr=new Promise(res=>{
-    try{
-      const bin=atob(HAVE[id]), u=new Uint8Array(bin.length);
-      for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i);
-      ac.decodeAudioData(u.buffer,b=>res(b),()=>res(null));
-    }catch(e){res(null);}
-  });
-  bufs.set(id,pr); return pr;
+const urls=new Map(); let curSrc=null, sayTok=0, speakEnd=0, voiceEl=null;
+/* The voice is played through an ordinary audio player, not the sound-effects engine:
+   on iPad the sound-effects engine is silenced by Silent Mode, an audio player is not. */
+try{ if(navigator.audioSession) navigator.audioSession.type='playback'; }catch(e){}
+const SILENCE='data:audio/wav;base64,UklGRmQGAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+function unlockVoice(){              // must run inside a tap, so later lines may play on their own
+  if(!voiceEl){ voiceEl=new Audio(); voiceEl.preload='auto'; voiceEl.setAttribute('playsinline',''); }
+  try{ voiceEl.src=SILENCE; const p=voiceEl.play(); if(p&&p.catch) p.catch(()=>{}); }catch(e){}
 }
-function preload(L){               // get one letter's clips ready, forget the previous letter's
-  for(const k of [...bufs.keys()]) if(k.includes('_')&&!k.endsWith('_'+L)) bufs.delete(k);
-  ['ask_','is_','what_','starts_','little_','yes_','done_'].forEach(p=>loadClip(p+L));
-  ['close1','close2','little','yes1','yes2','done1','done2'].forEach(loadClip);
+function clipUrl(id){
+  if(urls.has(id)) return urls.get(id);
+  const bin=atob(HAVE[id]), u=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i);
+  const url=URL.createObjectURL(new Blob([u],{type:'audio/mpeg'}));
+  urls.set(id,url); return url;
+}
+function preload(L){               // forget the previous letter's clips
+  for(const k of [...urls.keys()]) if(k.includes('_')&&!k.endsWith('_'+L)){ URL.revokeObjectURL(urls.get(k)); urls.delete(k); }
 }
 function pickId(ids){ for(const i of ids) if(HAVE[i]) return i; return null; }
 /* say a line: ids are tried in order, text is the fallback for the device voice. Returns its length in ms. */
 function say(text,ids){
   ids=ids?[].concat(ids):[];
   lastSpeech=[text,ids];
-  const tok=++sayTok, id=ac?pickId(ids):null;
-  if(curSrc){try{curSrc.stop();}catch(e){} curSrc=null;}
+  const tok=++sayTok, id=voiceEl?pickId(ids):null;
+  if(voiceEl){try{voiceEl.pause();}catch(e){}}
   if('speechSynthesis' in window) speechSynthesis.cancel();
   const ms=id?(MS[id]||2500):Math.max(1800,text.length*95);
   speakEnd=performance.now()+ms;
   if(!id){ tts(text); return ms; }
-  loadClip(id).then(b=>{
-    if(tok!==sayTok)return;
-    if(!b){ tts(text); return; }
-    if(!voiceGain){ voiceGain=ac.createGain(); voiceGain.gain.value=1; voiceGain.connect(ac.destination); }
-    const src=ac.createBufferSource(); src.buffer=b; src.connect(voiceGain); src.start(); curSrc=src;
-  });
+  try{
+    voiceEl.src=clipUrl(id); voiceEl.currentTime=0;
+    const p=voiceEl.play();
+    if(p&&p.catch) p.catch(()=>{ if(tok===sayTok) tts(text); });
+  }catch(e){ tts(text); }
   return ms;
 }
 const anW=w=>(/^(a|e|i|o|x-)/.test(w)?'an ':'a ')+w;
@@ -1236,6 +1236,7 @@ function begin(m){
   mode=m;
   if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}
   if(ac&&ac.resume) ac.resume();
+  unlockVoice();
   $('start').style.display='none';
   startLetter(pickRandom(true));
 }
@@ -1249,7 +1250,7 @@ $('erase').onclick=()=>{ if(phase!=='draw')return; strokes=[]; live.clear(); qua
 /* ---------- menu, home screen and start over ---------- */
 let menuOpen=false;
 function show(id,on){ $(id).style.display=on?'flex':'none'; menuOpen=$('menu').style.display==='flex'||$('sure').style.display==='flex'; if(!menuOpen) lastUp=performance.now(); }
-function hush(){ sayTok++; if(curSrc){try{curSrc.stop();}catch(e){} curSrc=null;} if('speechSynthesis' in window) speechSynthesis.cancel(); }
+function hush(){ sayTok++; if(voiceEl){try{voiceEl.pause();}catch(e){}} if('speechSynthesis' in window) speechSynthesis.cancel(); }
 function toStart(){                      // back to the first screen; collected letters are kept
   gen++; hush();
   phase='start'; active=false; eat=null; strokes=[]; live.clear(); adult=baby=null; sparks=[]; idx=-1;
@@ -1275,6 +1276,9 @@ $('sYes').addEventListener('pointerdown',e=>{
   holdT=setTimeout(()=>{ holdEnd(); show("sure",false); clearAll(); },2000);
 });
 ['pointerup','pointerleave','pointercancel'].forEach(ev=>$('sYes').addEventListener(ev,holdEnd));
+
+/* iPad pauses sound when the app goes to the background: wake it on the next touch */
+document.addEventListener('pointerdown',()=>{ if(ac&&ac.state!=='running'&&ac.resume) ac.resume(); },true);
 
 buildBoard(); resize(); updateBoard();
 requestAnimationFrame(frame);
